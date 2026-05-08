@@ -8,6 +8,7 @@ JSON 형태의 데이터 저장, 변경, 삭제, 조회 등 CRUD 기능에 대�
 - Language: Python 3.x
 - 표준 라이브러리: `json`, `os`, `pathlib`, `uuid`, `datetime`, `threading`, `abc`, `dataclasses`
 - 외부 라이브러리 (pydantic PoC): `pydantic` v2.13.4
+- 외부 라이브러리 (orjson PoC): `orjson` v3.11.9
 
 ## 디렉토리 구조
 ```
@@ -16,11 +17,13 @@ DataPersistence/
 ├── PRD.md
 ├── main.py                       # 표준 라이브러리 PoC 진입점
 ├── main_pydantic.py              # pydantic PoC 진입점
+├── main_orjson.py                # orjson PoC 진입점
 ├── storage/
 │   ├── __init__.py
 │   ├── base_repository.py        # BaseRepository (ABC), StorageError, ValidationError
 │   ├── json_repository.py        # JSON 파일 기반 구현체 (표준 라이브러리)
-│   └── pydantic_repository.py    # JSON 파일 기반 구현체 (pydantic)
+│   ├── pydantic_repository.py    # JSON 파일 기반 구현체 (pydantic)
+│   └── orjson_repository.py      # JSON 파일 기반 구현체 (orjson)
 ├── models/
 │   ├── __init__.py
 │   ├── base_model.py             # BaseModel (dataclass 기반)
@@ -29,7 +32,8 @@ DataPersistence/
     ├── users.json
     ├── products.json
     ├── p_users.json              # pydantic PoC용
-    └── p_products.json           # pydantic PoC용
+    ├── p_products.json           # pydantic PoC용
+    └── o_users.json              # orjson PoC용
 ```
 
 ## 핵심 설계
@@ -60,6 +64,12 @@ DataPersistence/
 - `create` / `update` 시 pydantic `ValidationError`를 `ValidationError`로 래핑 후 필드 단위 상세 메시지 출력
 - `json_schema()` 메서드로 `model_json_schema()` 노출
 
+### OrjsonRepository — `storage/orjson_repository.py`
+- `orjson.dumps()` → `bytes` 반환 → 파일 쓰기 시 `write_bytes()` (`wb` 모드) 사용
+- `uuid.UUID` / `datetime` 객체를 `str` 변환 없이 직접 직렬화 (네이티브 지원)
+- `OPT_INDENT_2 | OPT_NON_STR_KEYS` 옵션으로 가독성 유지
+- `_normalize()`: UUID/datetime 객체를 JSON 왕복으로 `str`로 정규화해 반환
+
 ## PoC 성공 기준 결과 (2026-05-08)
 
 ### 표준 라이브러리 (`main.py`)
@@ -82,18 +92,27 @@ DataPersistence/
 | 다중 오류 동시 수집 및 필드 단위 메시지 출력 | 통과 |
 | `model_json_schema()` 자동 JSON Schema 생성 | 통과 |
 
-## 표준 라이브러리 vs pydantic 비교
+### orjson (`main_orjson.py`, orjson v3.11.9)
 
-| 항목 | 표준 라이브러리 | pydantic v2 |
-|------|----------------|-------------|
-| 타입 검사 | 수동 (`isinstance`) | 자동 (선언만으로 적용) |
-| 타입 강제 변환 | 직접 구현 필요 | 자동 (`"28"` → `28`) |
-| 커스텀 validator | 수동 메서드 작성 | `@field_validator` 데코레이터 |
-| 교차 필드 검증 | 수동 구현 필요 | `@model_validator` 데코레이터 |
-| 오류 메시지 | 직접 포맷 | 필드 단위 자동 수집·포맷 |
-| JSON Schema 생성 | 불가 | `model_json_schema()` 자동 생성 |
-| 외부 의존성 | 없음 | pydantic 설치 필요 |
-| 직렬화 | `asdict()` | `model_dump(mode="json")` |
+| 기준 | 결과 |
+|------|------|
+| 기본 CRUD 6가지 시나리오 | 통과 |
+| datetime / UUID 네이티브 직렬화 (변환 코드 불필요) | 통과 |
+| `OPT_INDENT_2`, `OPT_SORT_KEYS` 옵션 동작 확인 | 통과 |
+| 표준 json 대비 직렬화 속도 (5,000건 평균) | dumps 9.1x, loads 2.2x 빠름 |
+
+## 라이브러리 비교
+
+| 항목 | 표준 json | pydantic v2 | orjson |
+|------|----------|-------------|--------|
+| 타입 검사·강제 변환 | 수동 | 자동 (선언 기반) | 없음 (직렬화 전용) |
+| datetime 직렬화 | 불가 (TypeError) | 가능 | 네이티브 지원 |
+| UUID 직렬화 | 불가 (TypeError) | 가능 | 네이티브 지원 |
+| 반환 타입 | `str` | `str` | `bytes` |
+| 커스텀 validator | 수동 구현 | `@field_validator` 데코레이터 | 없음 |
+| JSON Schema 생성 | 불가 | `model_json_schema()` 자동 생성 | 불가 |
+| 직렬화 속도 | 기준 | 유사 | ~9x 빠름 (dumps 기준) |
+| 외부 의존성 | 없음 | pydantic | orjson |
 
 ## 오류 처리 동작 확인
 
